@@ -75,3 +75,11 @@ tauri-runtime = "=2.12.3"
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry"] }
 wry = { version = "=0.57.2", default-features = false }
+
+[patch.crates-io]
+# 本地补丁：swift-rs 需要暴露两个开关
+#   SWIFT_RS_DISABLE_SANDBOX=1            关闭 SwiftPM 自带的嵌套沙箱
+#   SWIFT_RS_IOS_MIN_DEPLOYMENT_TARGET=N 抬高 iOS 部署目标下限
+# account-session 插件声明 .iOS(.v14) 且用到需要 iOS 13.4+ 的 API，
+# 而 tauri 默认传 ios13.0，直接编译会失败。
+swift-rs = { path = "../vendor/swift-rs-patched" }

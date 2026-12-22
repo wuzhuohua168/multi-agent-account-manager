@@ -1992,6 +1992,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     // WKWebView 的 ProxyConfiguration 支持 http CONNECT / https / socks5 三种代理，
     // 原实现只接受 http://，导致填 https:// 或 socks5:// 的账号直接被判定为
     // 「无法应用账号代理」并关闭会话，表现为账号连不上。
+    // 注：Network.framework 里 socks5 的初始化器名为 socksv5Proxy。
     let defaultPort: UInt16
     switch scheme {
     case "http":
@@ -2013,9 +2014,13 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     case "http":
       cfg = ProxyConfiguration(httpCONNECTProxy: endpoint)
     case "https":
-      cfg = ProxyConfiguration(httpsProxy: endpoint)
+      // Network.framework 没有单独的 httpsProxy 初始化器，
+      // https 代理即「HTTP CONNECT 代理 + 到代理本身的 TLS」。
+      var tlsOptions = NWProtocolTLS.Options()
+      sec_protocol_options_set_tls_server_name(tlsOptions.securityProtocolOptions, host)
+      cfg = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: tlsOptions)
     default:
-      cfg = ProxyConfiguration(socks5Proxy: endpoint)
+      cfg = ProxyConfiguration(socksv5Proxy: endpoint)
     }
     cfg.allowFailover = false
     return cfg
