@@ -471,6 +471,7 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private var staleResetDone = false
   private var hasConfirmedAuth = false
   private var lastProcessTerminateReloadAt: TimeInterval = 0
+  private var processTerminateReloadCount: Int = 0
 
   private let headerView = UIView()
   private let backButton = UIButton(type: .system)
@@ -494,6 +495,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private let jsDownloadLock = NSLock()
 
   private static let maxJsDownloadBytes: Int64 = 256 * 1024 * 1024
+
+  private static let maxProcessTerminateReloads: Int = 3
 
   private static let downloadBridgeScript = #"""
 (() => {
@@ -1176,6 +1179,8 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   }
 
   @objc private func handleReloadTapped() {
+    // 手动刷新视为用户主动重试，重置崩溃自愈计数
+    processTerminateReloadCount = 0
     if let popup = popupWebView, !popupContainer.isHidden {
       popup.reload()
     } else {
@@ -1393,6 +1398,23 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
       let now = Date().timeIntervalSince1970
       guard now - self.lastProcessTerminateReloadAt >= 2.0 else { return }
       self.lastProcessTerminateReloadAt = now
+
+      // 崩溃自愈次数上限：WKWebView 渲染进程反复崩溃时若无限重载，
+      // 表现为白屏卡死且无法自行恢复。达到上限后提示用户手动重载。
+      self.processTerminateReloadCount += 1
+      guard self.processTerminateReloadCount <= Self.maxProcessTerminateReloads else {
+        self.spinner.stopAnimating()
+        self.processTerminateReloadCount = 0
+        self.showLoadError(
+          title: AccountSessionLanguage.text("页面反复崩溃", "Page keeps crashing"),
+          message: AccountSessionLanguage.text(
+            "浏览器渲染进程连续崩溃，已停止自动重试。请点击右上角刷新按钮重试，或返回后重新打开该账号。",
+            "The web content process crashed repeatedly and auto-retry has been stopped. Tap the reload button, or go back and reopen this account."
+          )
+        )
+        return
+      }
+
       self.spinner.startAnimating()
       if webView.url != nil {
         webView.reload()
@@ -1448,6 +1470,10 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: AccountSessionLanguage.text("确定", "OK"), style: .default))
     present(alert, animated: true)
+  }
+
+  private func showLoadError(title: String, message: String) {
+    showDownloadMessage(title: title, message: message)
   }
 
   private func showDownloadFailure(_ error: Error) {
@@ -1958,17 +1984,39 @@ final class AccountWebViewController: UIViewController, WKNavigationDelegate, WK
   private static func buildHttpConnectProxyConfig(raw: String) -> ProxyConfiguration? {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let url = URL(string: trimmed),
-          url.scheme?.lowercased() == "http",
+          let scheme = url.scheme?.lowercased(),
           let host = url.host,
           !host.isEmpty else {
       return nil
     }
-    guard let portVal = UInt16(exactly: url.port ?? 80), portVal > 0,
+    // WKWebView 的 ProxyConfiguration 支持 http CONNECT / https / socks5 三种代理，
+    // 原实现只接受 http://，导致填 https:// 或 socks5:// 的账号直接被判定为
+    // 「无法应用账号代理」并关闭会话，表现为账号连不上。
+    let defaultPort: UInt16
+    switch scheme {
+    case "http":
+      defaultPort = 80
+    case "https":
+      defaultPort = 443
+    case "socks5", "socks5h":
+      defaultPort = 1080
+    default:
+      return nil
+    }
+    guard let portVal = UInt16(exactly: url.port ?? Int(defaultPort)), portVal > 0,
           let nwPort = NWEndpoint.Port(rawValue: portVal) else {
       return nil
     }
     let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
-    var cfg = ProxyConfiguration(httpCONNECTProxy: endpoint)
+    var cfg: ProxyConfiguration
+    switch scheme {
+    case "http":
+      cfg = ProxyConfiguration(httpCONNECTProxy: endpoint)
+    case "https":
+      cfg = ProxyConfiguration(httpsProxy: endpoint)
+    default:
+      cfg = ProxyConfiguration(socks5Proxy: endpoint)
+    }
     cfg.allowFailover = false
     return cfg
   }

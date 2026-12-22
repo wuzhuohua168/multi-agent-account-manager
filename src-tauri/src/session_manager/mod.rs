@@ -1891,13 +1891,27 @@ impl SessionManager {
           tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
         } else {
           idle_empty_polls = idle_empty_polls.saturating_add(1);
-          if cfg!(desktop) && !mgr.main_window_focused.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-          } else {
+          #[cfg(desktop)]
+          {
+            if !mgr.main_window_focused.load(Ordering::SeqCst) {
+              tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            } else {
+              let delay_ms = match idle_empty_polls {
+                1 => 5_000,
+                2 => 10_000,
+                _ => 15_000,
+              };
+              tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+          }
+          #[cfg(not(desktop))]
+          {
+            // 移动端只单开当前会话、没有后台保活，空闲轮询会与 WKWebView 抢 CPU
+            // 导致界面卡顿；这里统一拉长到 30 秒一档。
             let delay_ms = match idle_empty_polls {
-              1 => 5_000,
-              2 => 10_000,
-              _ => 15_000,
+              1 => 15_000,
+              2 => 30_000,
+              _ => 60_000,
             };
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
           }
